@@ -19,6 +19,8 @@
 #define STREAM_INTERFACE		1
 #define AUDIO_CONTROL_INTERFACE		2
 #define AUDIO_STREAM_INTERFACE		3
+#define SERIAL_CONTROL_INTERFACE	4
+#define SERIAL_DATA_INTERFACE		5
 
 #define INTERFACE_CTRL_ID		0
 #define INPUT_TERMINAL_ID		1
@@ -127,6 +129,20 @@ static const unsigned char audio_endpoint_descriptors[] = {
 	0x00,						/* bmAttributes */
 	0x00,						/* bLockDelayUnits */
 	0x00, 0x00,					/* wLockDelay */
+
+	/* The serial port IAD, serialized before its first interface */
+	0x08, UAC_INTERFACE_ASSOCIATION_DESCRIPTOR_TYPE,
+	SERIAL_CONTROL_INTERFACE, 0x02,
+	0x02, 0x02, 0x00,				/* CDC, ACM */
+	0x00,						/* iFunction */
+};
+
+/* CDC ACM functional descriptors: header, call management, ACM, union. */
+static const unsigned char serial_descriptors[] = {
+	0x05, 0x24, 0x00, 0x10, 0x01,
+	0x05, 0x24, 0x01, 0x00, SERIAL_DATA_INTERFACE,
+	0x04, 0x24, 0x02, 0x02,
+	0x05, 0x24, 0x06, SERIAL_CONTROL_INTERFACE, SERIAL_DATA_INTERFACE,
 };
 
 _Static_assert(sizeof(interface_association_descriptor) == 8,
@@ -137,7 +153,7 @@ _Static_assert(sizeof(audio_control_descriptors) == 30,
 	"unexpected UAC AudioControl descriptor size");
 _Static_assert(sizeof(audio_streaming_descriptors) == 18,
 	"unexpected UAC AudioStreaming descriptor size");
-_Static_assert(sizeof(audio_endpoint_descriptors) == 9,
+_Static_assert(sizeof(audio_endpoint_descriptors) == 17,
 	"unexpected UAC endpoint extension size");
 
 DECLARE_UVC_HEADER_DESCRIPTOR(1);
@@ -305,10 +321,13 @@ static struct __attribute__((packed)) {
 
 /* Endpoint blocks */
 static
-struct SceUdcdEndpoint endpoints[3] = {
+struct SceUdcdEndpoint endpoints[6] = {
 	{USB_ENDPOINT_OUT, 0, 0, 0},
 	{USB_ENDPOINT_IN, 1, 0, 0},
 	{USB_ENDPOINT_IN, 2, 0, 0},
+	{USB_ENDPOINT_IN, 3, 0, 0},
+	{USB_ENDPOINT_OUT, 4, 0, 0},
+	{USB_ENDPOINT_IN, 5, 0, 0},
 };
 
 /* Interface */
@@ -316,7 +335,7 @@ static
 struct SceUdcdInterface interface = {
 	.expectNumber		= -1,
 	.interfaceNumber	= 0,
-	.numInterfaces		= 4
+	.numInterfaces		= 6
 };
 
 /* String descriptors */
@@ -346,7 +365,7 @@ struct SceUdcdDeviceDescriptor devdesc_hi = {
 	64,				/* bMaxPacketSize0 */
 	0,				/* idProduct */
 	0,				/* idVendor */
-	0x100,				/* bcdDevice */
+	0x101,				/* bcdDevice: 1.01 added the serial port */
 	0,				/* iManufacturer */
 	2,				/* iProduct */
 	3,				/* iSerialNumber */
@@ -355,7 +374,7 @@ struct SceUdcdDeviceDescriptor devdesc_hi = {
 
 /* Hi-Speed endpoint descriptors */
 static
-struct SceUdcdEndpointDescriptor endpdesc_hi[3] = {
+struct SceUdcdEndpointDescriptor endpdesc_hi[6] = {
 	/* Video Streaming endpoints */
 	{
 		USB_DT_ENDPOINT_SIZE,
@@ -378,6 +397,31 @@ struct SceUdcdEndpointDescriptor endpdesc_hi[3] = {
 		(unsigned char *)audio_endpoint_descriptors,
 		sizeof(audio_endpoint_descriptors)
 	},
+	/* Serial port */
+	{
+		USB_DT_ENDPOINT_SIZE,
+		USB_DT_ENDPOINT,
+		USB_ENDPOINT_IN | 0x03,
+		USB_ENDPOINT_TYPE_INTERRUPT,
+		16,				/* wMaxPacketSize */
+		0x09,				/* bInterval */
+	},
+	{
+		USB_DT_ENDPOINT_SIZE,
+		USB_DT_ENDPOINT,
+		USB_ENDPOINT_OUT | 0x04,
+		USB_ENDPOINT_TYPE_BULK,
+		0x200,				/* wMaxPacketSize */
+		0x00,				/* bInterval */
+	},
+	{
+		USB_DT_ENDPOINT_SIZE,
+		USB_DT_ENDPOINT,
+		USB_ENDPOINT_IN | 0x05,
+		USB_ENDPOINT_TYPE_BULK,
+		0x200,				/* wMaxPacketSize */
+		0x00,				/* bInterval */
+	},
 	{
 		0,
 	}
@@ -385,7 +429,7 @@ struct SceUdcdEndpointDescriptor endpdesc_hi[3] = {
 
 /* Hi-Speed interface descriptor */
 static
-struct SceUdcdInterfaceDescriptor interdesc_hi[6] = {
+struct SceUdcdInterfaceDescriptor interdesc_hi[8] = {
 	{	/* Standard Video Control Interface Descriptor */
 		USB_DT_INTERFACE_SIZE,
 		USB_DT_INTERFACE,
@@ -457,6 +501,34 @@ struct SceUdcdInterfaceDescriptor interdesc_hi[6] = {
 		(unsigned char *)audio_streaming_descriptors,
 		sizeof(audio_streaming_descriptors)
 	},
+	{	/* Serial port: communication interface */
+		USB_DT_INTERFACE_SIZE,
+		USB_DT_INTERFACE,
+		SERIAL_CONTROL_INTERFACE,
+		0,
+		1,
+		0x02,				/* bInterfaceClass: CDC */
+		0x02,				/* bInterfaceSubClass: ACM */
+		0,
+		0,
+		&endpdesc_hi[2],
+		(unsigned char *)serial_descriptors,
+		sizeof(serial_descriptors)
+	},
+	{	/* Serial port: data interface */
+		USB_DT_INTERFACE_SIZE,
+		USB_DT_INTERFACE,
+		SERIAL_DATA_INTERFACE,
+		0,
+		2,
+		0x0A,				/* bInterfaceClass: CDC data */
+		0,
+		0,
+		0,
+		&endpdesc_hi[3],
+		NULL,
+		0
+	},
 	{
 		0
 	}
@@ -464,16 +536,19 @@ struct SceUdcdInterfaceDescriptor interdesc_hi[6] = {
 
 /* Hi-Speed settings */
 static
-struct SceUdcdInterfaceSettings settings_hi[4] = {
+struct SceUdcdInterfaceSettings settings_hi[6] = {
 	{&interdesc_hi[0], 0, 1},
 	{&interdesc_hi[1], 0, 1},
 	{&interdesc_hi[2], 0, 1},
 	{&interdesc_hi[3], 0, 2},
+	{&interdesc_hi[5], 0, 1},
+	{&interdesc_hi[6], 0, 1},
 };
 
 #define UAC_CONFIG_DESCRIPTOR_LENGTH					\
-	(USB_DT_CONFIG_SIZE + 5 * USB_DT_INTERFACE_SIZE +		\
-	 2 * USB_DT_ENDPOINT_SIZE +					\
+	(USB_DT_CONFIG_SIZE + 7 * USB_DT_INTERFACE_SIZE +		\
+	 5 * USB_DT_ENDPOINT_SIZE +					\
+	 sizeof(serial_descriptors) +					\
 	 sizeof(video_control_descriptors) +				\
 	 sizeof(video_streaming_descriptors) +				\
 	 sizeof(audio_interface_association_descriptor) +		\
@@ -481,7 +556,7 @@ struct SceUdcdInterfaceSettings settings_hi[4] = {
 	 sizeof(audio_streaming_descriptors) +				\
 	 sizeof(audio_endpoint_descriptors))
 
-_Static_assert(UAC_CONFIG_DESCRIPTOR_LENGTH == 380,
+_Static_assert(UAC_CONFIG_DESCRIPTOR_LENGTH == 446,
 	"unexpected source configuration descriptor length");
 
 /* Hi-Speed configuration descriptor */
@@ -490,7 +565,7 @@ struct SceUdcdConfigDescriptor confdesc_hi = {
 	USB_DT_CONFIG_SIZE,
 	USB_DT_CONFIG,
 	UAC_CONFIG_DESCRIPTOR_LENGTH,	/* wTotalLength; UVC IAD added by hook */
-	4,			/* bNumInterfaces */
+	6,			/* bNumInterfaces */
 	1,			/* bConfigurationValue */
 	0,			/* iConfiguration */
 	0x80,			/* bmAttributes */
@@ -521,7 +596,7 @@ struct SceUdcdDeviceDescriptor devdesc_full = {
 	0x40,				/* bMaxPacketSize0 */
 	0,				/* idProduct */
 	0,				/* idVendor */
-	0x100,				/* bcdDevice */
+	0x101,				/* bcdDevice: 1.01 added the serial port */
 	0,				/* iManufacturer */
 	2,				/* iProduct */
 	3,				/* iSerialNumber */
@@ -530,7 +605,7 @@ struct SceUdcdDeviceDescriptor devdesc_full = {
 
 /* Full-Speed endpoint descriptors */
 static
-struct SceUdcdEndpointDescriptor endpdesc_full[3] = {
+struct SceUdcdEndpointDescriptor endpdesc_full[6] = {
 	/* Video Streaming endpoints */
 	{
 		USB_DT_ENDPOINT_SIZE,
@@ -553,6 +628,31 @@ struct SceUdcdEndpointDescriptor endpdesc_full[3] = {
 		(unsigned char *)audio_endpoint_descriptors,
 		sizeof(audio_endpoint_descriptors)
 	},
+	/* Serial port */
+	{
+		USB_DT_ENDPOINT_SIZE,
+		USB_DT_ENDPOINT,
+		USB_ENDPOINT_IN | 0x03,
+		USB_ENDPOINT_TYPE_INTERRUPT,
+		16,				/* wMaxPacketSize */
+		0x10,				/* bInterval */
+	},
+	{
+		USB_DT_ENDPOINT_SIZE,
+		USB_DT_ENDPOINT,
+		USB_ENDPOINT_OUT | 0x04,
+		USB_ENDPOINT_TYPE_BULK,
+		0x40,				/* wMaxPacketSize */
+		0x00,				/* bInterval */
+	},
+	{
+		USB_DT_ENDPOINT_SIZE,
+		USB_DT_ENDPOINT,
+		USB_ENDPOINT_IN | 0x05,
+		USB_ENDPOINT_TYPE_BULK,
+		0x40,				/* wMaxPacketSize */
+		0x00,				/* bInterval */
+	},
 	{
 		0,
 	}
@@ -560,7 +660,7 @@ struct SceUdcdEndpointDescriptor endpdesc_full[3] = {
 
 /* Full-Speed interface descriptor */
 static
-struct SceUdcdInterfaceDescriptor interdesc_full[6] = {
+struct SceUdcdInterfaceDescriptor interdesc_full[8] = {
 	{	/* Standard Video Control Interface Descriptor */
 		USB_DT_INTERFACE_SIZE,
 		USB_DT_INTERFACE,
@@ -632,6 +732,34 @@ struct SceUdcdInterfaceDescriptor interdesc_full[6] = {
 		(unsigned char *)audio_streaming_descriptors,
 		sizeof(audio_streaming_descriptors)
 	},
+	{	/* Serial port: communication interface */
+		USB_DT_INTERFACE_SIZE,
+		USB_DT_INTERFACE,
+		SERIAL_CONTROL_INTERFACE,
+		0,
+		1,
+		0x02,				/* bInterfaceClass: CDC */
+		0x02,				/* bInterfaceSubClass: ACM */
+		0,
+		0,
+		&endpdesc_full[2],
+		(unsigned char *)serial_descriptors,
+		sizeof(serial_descriptors)
+	},
+	{	/* Serial port: data interface */
+		USB_DT_INTERFACE_SIZE,
+		USB_DT_INTERFACE,
+		SERIAL_DATA_INTERFACE,
+		0,
+		2,
+		0x0A,				/* bInterfaceClass: CDC data */
+		0,
+		0,
+		0,
+		&endpdesc_full[3],
+		NULL,
+		0
+	},
 	{
 		0
 	}
@@ -639,11 +767,13 @@ struct SceUdcdInterfaceDescriptor interdesc_full[6] = {
 
 /* Full-Speed settings */
 static
-struct SceUdcdInterfaceSettings settings_full[4] = {
+struct SceUdcdInterfaceSettings settings_full[6] = {
 	{&interdesc_full[0], 0, 1},
 	{&interdesc_full[1], 0, 1},
 	{&interdesc_full[2], 0, 1},
 	{&interdesc_full[3], 0, 2},
+	{&interdesc_full[5], 0, 1},
+	{&interdesc_full[6], 0, 1},
 };
 
 /* Full-Speed configuration descriptor */
@@ -652,7 +782,7 @@ struct SceUdcdConfigDescriptor confdesc_full = {
 	USB_DT_CONFIG_SIZE,
 	USB_DT_CONFIG,
 	UAC_CONFIG_DESCRIPTOR_LENGTH,	/* wTotalLength; UVC IAD added by hook */
-	4,			/* bNumInterfaces */
+	6,			/* bNumInterfaces */
 	1,			/* bConfigurationValue */
 	0,			/* iConfiguration */
 	0x80,			/* bmAttributes */

@@ -20,6 +20,7 @@
 #include "video.h"
 #include "settings.h"
 #include "usb_state.h"
+#include "serial.h"
 
 #ifdef DEBUG
 
@@ -361,6 +362,9 @@ static int uvc_udcd_process_request(int recipient, int arg, SceUdcdEP0DeviceRequ
 		case STREAM_INTERFACE:
 			uvc_handle_video_streaming_req(req);
 			break;
+		case SERIAL_CONTROL_INTERFACE:
+			serial_process_request(req);
+			break;
 		}
 		break;
 	case USB_CTRLTYPE_DIR_HOST2DEVICE |
@@ -421,6 +425,7 @@ static int uvc_udcd_attach(int usb_version, void *user_data)
 	LOG("uvc_udcd_attach %d\n", usb_version);
 
 	ksceUdcdClearFIFO(&endpoints[1]);
+	serial_attach();
 	uvc_audio_wanted = 0;
 	uvc_audio_attach_pending = 1;
 	uvc_audio_control_dirty = 1;
@@ -436,6 +441,7 @@ static void uvc_udcd_detach(void *user_data)
 {
 	LOG("uvc_udcd_detach\n");
 
+	serial_detach();
 	uvc_handle_video_abort();
 	uvc_audio_wanted = 0;
 	uvc_audio_control_dirty = 1;
@@ -463,6 +469,7 @@ static int uvc_driver_stop(int size, void *p, void *user_data)
 {
 	LOG("uvc_driver_stop\n");
 
+	serial_detach();
 	uvc_handle_video_abort();
 	uvc_audio_wanted = 0;
 	uvc_audio_control_dirty = 1;
@@ -476,7 +483,7 @@ static int uvc_driver_stop(int size, void *p, void *user_data)
 
 static SceUdcdDriver uvc_udcd_driver = {
 	.driverName			= UVC_DRIVER_NAME,
-	.numEndpoints			= 3,
+	.numEndpoints			= 6,
 	.endpoints			= endpoints,
 	.interface			= &interface,
 	.descriptor_hi			= &devdesc_hi,
@@ -1142,7 +1149,9 @@ static int uvc_thread(SceSize args, void *argp)
 	diagnostic_record("uvc_thread entered", 0);
 	ksceDisplayWaitSetFrameBufCB();
 #ifndef DEBUG
-	ksceKernelDelayThreadCB(15 * 1000 * 1000);
+	/* Only wait for LiveArea when loaded at boot. */
+	if (ksceKernelGetSystemTimeWide() < 60 * 1000 * 1000)
+		ksceKernelDelayThreadCB(15 * 1000 * 1000);
 #endif
 	if (!uvc_thread_run)
 		return 0;
@@ -1437,6 +1446,7 @@ int module_start(SceSize argc, const void *args)
 		goto err_delete_event_flag;
 
 	ret = uac_audio_init(&endpoints[2]);
+	serial_init(&endpoints[4], &endpoints[5]);
 	diagnostic_record("uac_audio_init", ret);
 	if (ret < 0) {
 		LOG("Error initializing UAC audio (0x%08X)\n", ret);
